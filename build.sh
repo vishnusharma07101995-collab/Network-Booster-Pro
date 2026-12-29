@@ -12,7 +12,7 @@ java -cp build/test com.vishnu.networkbooster.LogicTest
 
 # पुराना aapt package नाम और SDK version manifest/flags से लेता है
 aapt package -f -m -J build/gen -M app/src/main/AndroidManifest.xml -S app/src/main/res -I "$JAR" \
-    --min-sdk-version 26 --target-sdk-version 34 --version-code 1 --version-name 1.0 \
+    --min-sdk-version 26 --target-sdk-version 34 --version-code 2 --version-name 1.1 \
     -F build/app.unaligned.apk
 javac -encoding utf-8 --release 8 -cp "$JAR" -d build/classes $(find app/src/main/java build/gen -name '*.java')
 dalvik-exchange --dex --min-sdk-version=26 --output=build/classes.dex build/classes

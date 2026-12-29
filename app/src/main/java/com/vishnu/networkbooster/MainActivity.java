@@ -2,11 +2,12 @@ package com.vishnu.networkbooster;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiInfo;
@@ -17,20 +18,17 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class MainActivity extends Activity {
     private static final int BG = 0xFF0B1220, CARD = 0xFF172033, ACCENT = 0xFF22D3EE,
@@ -181,7 +179,7 @@ public class MainActivity extends Activity {
         menu("⚡ Internet Speed Test", "Download, Upload, Ping, Jitter", v -> showSpeed());
         menu("📈 Network Stability Test", "इंटरनेट कट रहा है या स्थिर है", v -> showStability());
         menu("🩺 Auto Network Diagnosis", "समस्या कहाँ है", v -> showDiagnosis());
-        menu("🏠 Room Signal Mapping", "कमरे में सबसे अच्छी जगह खोजें", v -> showRoom());
+        menu("🏠 Room Signal Mapping", "घूमते हुए live network देखें", v -> showRoom());
         menu("🔄 Network दोबारा जोड़ें", "Android की settings के ज़रिए", v -> showOptimize());
     }
 
@@ -407,146 +405,154 @@ public class MainActivity extends Activity {
         text(box, (ok ? "✓  " : "✕  ") + label, 16, ok ? GOOD : BAD);
     }
 
-    // ---------- Room Signal Mapping ----------
+    // ---------- Room Signal Mapping (live) ----------
 
-    private SharedPreferences prefs() {
-        return getSharedPreferences("room", MODE_PRIVATE);
-    }
-
-    private JSONArray spots() {
-        try {
-            return new JSONArray(prefs().getString("spots", "[]"));
-        } catch (JSONException e) {
-            return new JSONArray();
-        }
-    }
-
-    /** उसी नाम और नेटवर्क की पुरानी reading बदल देता है। */
-    private void saveSpot(JSONObject spot) {
-        JSONArray old = spots(), updated = new JSONArray();
-        for (int i = 0; i < old.length(); i++) {
-            JSONObject o = old.optJSONObject(i);
-            if (o == null || (o.optString("name").equals(spot.optString("name"))
-                    && o.optString("network").equals(spot.optString("network")))) continue;
-            updated.put(o);
-        }
-        updated.put(spot);
-        prefs().edit().putString("spots", updated.toString()).apply();
-    }
+    /** live scan में इतना data लगने पर अपने-आप रुकता है */
+    private static final long LIVE_DATA_LIMIT = 100_000_000;
 
     private void showRoom() {
-        screen("Room Signal Mapping", "जिस जगह हैं वहाँ खड़े रहें और उसका बटन दबाएँ। हर reading में लगभग 5 MB तक data लगता है।");
-        TextView status = text(page, "", 15, ACCENT);
-        for (String name : new String[] {"बेड के पास", "खिड़की के पास", "कमरे के बाहर"}) {
-            button("📍 " + name, v -> measure(name, status));
-        }
-        button("➕ अपनी जगह का नाम लिखें", v -> {
-            EditText input = new EditText(this);
-            input.setHint("जैसे: रसोई, छत");
-            new AlertDialog.Builder(this)
-                    .setTitle("जगह का नाम")
-                    .setView(input)
-                    .setPositiveButton("जाँचें", (d, w) -> {
-                        String name = input.getText().toString().trim();
-                        if (!name.isEmpty()) measure(name, status);
-                    })
-                    .setNegativeButton("रद्द", null)
-                    .show();
-        });
-        results("Wi-Fi", true);
-        results("Mobile", false);
-        if (spots().length() > 0) {
-            button("सारी readings मिटाएँ", v -> new AlertDialog.Builder(this)
-                    .setMessage("सारी readings मिटा दें?")
-                    .setPositiveButton("हाँ", (d, w) -> {
-                        prefs().edit().remove("spots").apply();
-                        showRoom();
-                    })
-                    .setNegativeButton("नहीं", null)
-                    .show());
-        }
-    }
+        screen("Live Room Scanner", "फ़ोन लेकर धीरे-धीरे घूमें। हर जगह 3-4 सेकंड रुकें।");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-    private void measure(String name, TextView status) {
-        Net.Status s = net.status();
-        if (!s.connected || !(s.wifi || s.mobile)) {
-            status.setText("पहले Wi-Fi या Mobile data से जुड़ें।");
-            return;
-        }
-        if (!startWork()) return;
+        LinearLayout signalBox = card();
+        TextView type = text(signalBox, "…", 22, TEXT);
+        type.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView value = text(signalBox, "—", 48, ACCENT);
+        TextView label = text(signalBox, "", 17, TEXT);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        signalBox.addView(bar, new LinearLayout.LayoutParams(-1, dp(18)));
+        TextView trend = text(signalBox, "", 18, MUTED);
+
+        LinearLayout speedBox = card();
+        TextView speed = row(speedBox, "अभी की net speed (अनुमान)", "जाँच रहे हैं…");
+        TextView ping = row(speedBox, "Ping", "—");
+
+        LinearLayout graphBox = card();
+        text(graphBox, "पिछले 1 मिनट का signal (दायाँ = अभी)", 13, MUTED);
+        SignalGraph graph = new SignalGraph(this);
+        graphBox.addView(graph, new LinearLayout.LayoutParams(-1, dp(90)));
+
+        LinearLayout bestBox = card();
+        TextView bestSignal = row(bestBox, "सबसे अच्छा signal", "—");
+        TextView bestSpeed = row(bestBox, "सबसे तेज़ speed", "—");
+
+        TextView used = text(page, "", 13, MUTED);
         final AtomicBoolean token = cancelled;
-        final boolean wifi = s.wifi;
-        status.setText(name + ": जाँच हो रही है, वहीं रुकें…");
-        new Thread(() -> {
-            List<Double> signals = new ArrayList<>(), pings = new ArrayList<>();
-            Net.ping();
-            for (int i = 0; i < 5 && !token.get(); i++) {
-                int dbm = net.signalDbm(wifi);
-                // average() ऋणात्मक मान छोड़ता है, इसलिए dBm को धनात्मक करके रखते हैं
-                if (dbm != Logic.NO_SIGNAL) signals.add((double) -dbm);
-                pings.add(Net.ping());
-                try {
-                    Thread.sleep(600);
-                } catch (InterruptedException e) {
-                    break;
+        final AtomicBoolean paused = new AtomicBoolean();
+        final AtomicLong bytes = new AtomicLong();
+        /* [0] सबसे अच्छा dBm, [1] उसका समय, [2] सबसे तेज़ Mbps, [3] उसका समय */
+        final double[] best = {Logic.NO_SIGNAL, 0, -1, 0};
+        final String[] network = {""};
+        final List<Integer> history = new ArrayList<>();
+
+        TextView toggle = button("⏸ रोकें", null);
+        toggle.setOnClickListener(v -> {
+            paused.set(!paused.get());
+            if (!paused.get()) bytes.set(0);
+            toggle.setText(paused.get() ? "▶ फिर शुरू करें" : "⏸ रोकें");
+        });
+        button("नए कमरे के लिए reset करें", v -> showRoom());
+
+        // signal: हर आधे सेकंड में, इसमें data खर्च नहीं होता
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (token.get()) return;
+                main.postDelayed(this, 500);
+                used.setText(String.format(Locale.US, "Speed जाँच में लगा data: %.1f MB (100 MB पर अपने-आप रुकेगा)",
+                        bytes.get() / 1e6));
+                if (paused.get()) return;
+                Net.Status s = net.status();
+                Net.Signal now = net.signal(s.wifi);
+                String name = !s.connected ? "कोई network नहीं" : now.type;
+                String kind = s.wifi ? "Wi-Fi" : "Mobile";
+                if (!kind.equals(network[0])) {
+                    // Wi-Fi और Mobile के आँकड़ों की आपस में तुलना नहीं होती
+                    network[0] = kind;
+                    history.clear();
+                    best[0] = Logic.NO_SIGNAL;
+                    best[2] = -1;
                 }
+                type.setText(name);
+                value.setText(now.dbm == Logic.NO_SIGNAL ? "—" : now.dbm + " dBm");
+                label.setText(Logic.quality(now.dbm, s.wifi));
+                bar.setProgress(Logic.percent(now.dbm, s.wifi));
+                history.add(now.dbm);
+                if (history.size() > 120) history.remove(0);
+                graph.show(history, s.wifi);
+                int change = Logic.trend(history);
+                trend.setText(change > 0 ? "⬆ पहले से बेहतर जगह" : change < 0 ? "⬇ पहले से कमज़ोर जगह" : "↔ लगभग वैसा ही");
+                trend.setTextColor(change > 0 ? GOOD : change < 0 ? BAD : MUTED);
+                long time = System.currentTimeMillis();
+                if (now.dbm != Logic.NO_SIGNAL && now.dbm >= best[0]) {
+                    best[0] = now.dbm;
+                    best[1] = time;
+                }
+                if (best[0] != Logic.NO_SIGNAL) bestSignal.setText((int) best[0] + " dBm — " + ago(time, best[1]));
+                bestSpeed.setText(best[2] < 0 ? "—" : number(best[2], "Mbps") + " — " + ago(time, best[3]));
             }
-            double mbps = Net.speed(false, 5_000_000, 5000, token, null);
-            double signal = Logic.average(signals);
-            ui(token, () -> {
-                endWork();
-                Net.Status now = net.status();
-                if (now.wifi != wifi) {
-                    status.setText("जाँच के बीच नेटवर्क बदल गया। दोबारा जाँचें।");
+        });
+
+        // speed: छोटे-छोटे download से
+        new Thread(() -> {
+            while (!token.get()) {
+                if (!paused.get()) {
+                    String before = network[0];
+                    double ms = Net.ping();
+                    double mbps = ms < 0 ? 0 : Math.max(0, Net.speed(false, 500_000, 1500, token, null, bytes));
+                    ui(token, () -> {
+                        if (paused.get()) return;
+                        ping.setText(number(ms, "ms"));
+                        speed.setText(ms < 0 ? "इंटरनेट नहीं मिल रहा" : number(mbps, "Mbps"));
+                        if (before.equals(network[0]) && mbps > best[2] && mbps > 0) {
+                            best[2] = mbps;
+                            best[3] = System.currentTimeMillis();
+                        }
+                        if (bytes.get() >= LIVE_DATA_LIMIT) toggle.performClick();
+                    });
+                }
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException e) {
                     return;
                 }
-                try {
-                    JSONObject spot = new JSONObject();
-                    spot.put("name", name);
-                    spot.put("network", wifi ? "Wi-Fi" : "Mobile");
-                    spot.put("dbm", signal < 0 ? Logic.NO_SIGNAL : (int) -Math.round(signal));
-                    spot.put("ping", Logic.average(pings));
-                    spot.put("mbps", mbps);
-                    saveSpot(spot);
-                    showRoom();
-                } catch (JSONException e) {
-                    status.setText("Reading save नहीं हो सकी।");
-                }
-            });
+            }
         }).start();
     }
 
-    private void results(String network, boolean wifi) {
-        JSONArray all = spots();
-        List<JSONObject> list = new ArrayList<>();
-        double bestMbps = 0;
-        for (int i = 0; i < all.length(); i++) {
-            JSONObject o = all.optJSONObject(i);
-            if (o != null && network.equals(o.optString("network"))) {
-                list.add(o);
-                bestMbps = Math.max(bestMbps, o.optDouble("mbps", -1));
-            }
-        }
-        if (list.isEmpty()) return;
-        final double best = bestMbps;
-        list.sort((a, b) -> Double.compare(spotScore(b, wifi, best), spotScore(a, wifi, best)));
-        TextView heading = text(page, network + " — सबसे अच्छी जगह ऊपर", 18, TEXT);
-        heading.setPadding(0, dp(20), 0, 0);
-        for (int i = 0; i < list.size(); i++) {
-            JSONObject o = list.get(i);
-            int dbm = o.optInt("dbm", Logic.NO_SIGNAL);
-            LinearLayout box = card();
-            boolean winner = i == 0 && list.size() > 1;
-            text(box, (winner ? "🏆 " : "") + o.optString("name"), 17, winner ? GOOD : TEXT);
-            text(box, "Signal: " + (dbm == Logic.NO_SIGNAL ? "—" : dbm + " dBm (" + Logic.quality(dbm, wifi) + ")"), 14, MUTED);
-            text(box, "Download: " + number(o.optDouble("mbps", -1), "Mbps")
-                    + "   Ping: " + number(o.optDouble("ping", -1), "ms"), 14, MUTED);
-        }
+    private static String ago(long now, double then) {
+        long seconds = (now - (long) then) / 1000;
+        return seconds < 2 ? "अभी इसी जगह" : seconds + " सेकंड पहले";
     }
 
-    private static double spotScore(JSONObject o, boolean wifi, double bestMbps) {
-        return Logic.score(Logic.percent(o.optInt("dbm", Logic.NO_SIGNAL), wifi),
-                o.optDouble("mbps", -1), o.optDouble("ping", -1), true, bestMbps);
+    /** हर sample की एक पट्टी; ऊँची पट्टी = अच्छा signal। */
+    private final class SignalGraph extends View {
+        private final Paint paint = new Paint();
+        private List<Integer> samples = new ArrayList<>();
+        private boolean wifi;
+
+        SignalGraph(Context context) {
+            super(context);
+        }
+
+        void show(List<Integer> values, boolean isWifi) {
+            samples = values;
+            wifi = isWifi;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float width = getWidth() / 120f;
+            float start = getWidth() - samples.size() * width;
+            for (int i = 0; i < samples.size(); i++) {
+                int percent = Logic.percent(samples.get(i), wifi);
+                paint.setColor(percent >= 60 ? GOOD : percent >= 35 ? ACCENT : BAD);
+                float x = start + i * width;
+                canvas.drawRect(x, getHeight() - Math.max(2, getHeight() * percent / 100f),
+                        x + width * 0.8f, getHeight(), paint);
+            }
+        }
     }
 
     // ---------- Reconnect ----------

@@ -63,12 +63,36 @@ final class Logic {
         return "स्थिर — कनेक्शन ठीक चल रहा है";
     }
 
-    /** किसी जगह का स्कोर: speed नापी गई हो तो उसका वज़न सबसे ज़्यादा। */
-    static double score(int signalPercent, double mbps, double pingMs, boolean useSpeed, double bestMbps) {
-        double ping = pingMs < 0 ? 0 : Math.max(0, 100 - pingMs / 3);
-        if (!useSpeed || bestMbps <= 0) return signalPercent * 0.7 + ping * 0.3;
-        double speed = Math.max(0, mbps) * 100 / bestMbps;
-        return speed * 0.5 + signalPercent * 0.3 + ping * 0.2;
+    static String generation(String cellClass) {
+        switch (cellClass) {
+            case "CellInfoNr": return "5G";
+            case "CellInfoLte": return "4G (LTE)";
+            case "CellInfoWcdma":
+            case "CellInfoTdscdma": return "3G";
+            case "CellInfoGsm":
+            case "CellInfoCdma": return "2G";
+            default: return "Mobile network";
+        }
+    }
+
+    /** पिछले 3 सेकंड बनाम उससे पहले के 5 सेकंड (हर आधे सेकंड का sample)। 1 बेहतर, -1 कमज़ोर, 0 वैसा ही। */
+    static int trend(List<Integer> history) {
+        int size = history.size();
+        if (size < 16) return 0;
+        double recent = mean(history.subList(size - 6, size));
+        double earlier = mean(history.subList(size - 16, size - 6));
+        if (recent == 0 || earlier == 0) return 0;
+        return recent - earlier >= 3 ? 1 : earlier - recent >= 3 ? -1 : 0;
+    }
+
+    /** NO_SIGNAL को छोड़कर औसत; कुछ न हो तो 0 (असली dBm हमेशा ऋणात्मक होता है)। */
+    private static double mean(List<Integer> values) {
+        double sum = 0;
+        int n = 0;
+        for (int v : values) {
+            if (v != NO_SIGNAL) { sum += v; n++; }
+        }
+        return n == 0 ? 0 : sum / n;
     }
 
     static final class Checks {

@@ -10,6 +10,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.provider.Settings;
 import android.telephony.CellInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 
 import java.io.BufferedReader;
@@ -103,29 +104,90 @@ final class Net {
         return name == null || name.isEmpty() ? "पता नहीं" : name;
     }
 
+    static final class Signal {
+        int dbm = Logic.NO_SIGNAL;
+        String type = "Mobile network";
+    }
+
     /** चालू नेटवर्क का signal dBm में; न मिले तो Logic.NO_SIGNAL। */
     int signalDbm(boolean wifi) {
+        return signal(wifi).dbm;
+    }
+
+    /** signal और network का प्रकार (Wi-Fi band या 2G/3G/4G/5G)। */
+    Signal signal(boolean wifi) {
+        Signal result = new Signal();
         if (wifi) {
+            result.type = "Wi-Fi";
             WifiInfo info = wifiInfo();
-            int rssi = info == null ? -127 : info.getRssi();
-            return rssi <= -127 || rssi >= 0 ? Logic.NO_SIGNAL : rssi;
+            if (info == null) return result;
+            int f = info.getFrequency();
+            if (f > 0) result.type += f < 3000 ? " 2.4 GHz" : f < 5900 ? " 5 GHz" : " 6 GHz";
+            int rssi = info.getRssi();
+            if (rssi > -127 && rssi < 0) result.dbm = rssi;
+            return result;
         }
         try {
             List<CellInfo> cells = telephony.getAllCellInfo();
-            if (cells == null) return Logic.NO_SIGNAL;
-            int best = Logic.NO_SIGNAL;
+            if (cells == null) return result;
+            String dataSim = dataOperatorCode();
+            boolean bestMatches = false, nrNearby = false;
+            String bestType = null;
             for (CellInfo cell : cells) {
-                if (!cell.isRegistered()) continue;
-                // हर technology (2G से 5G) की class अलग है, पर method के नाम एक जैसे हैं
+                // class का नाम technology बताता है, जैसे CellInfoLte
+                String kind = cell.getClass().getSimpleName();
+                if (!cell.isRegistered()) {
+                    if (kind.equals("CellInfoNr")) nrNearby = true;
+                    continue;
+                }
+                // हर technology की class अलग है, पर method के नाम एक जैसे हैं
                 Object strength = cell.getClass().getMethod("getCellSignalStrength").invoke(cell);
                 int dbm = (Integer) strength.getClass().getMethod("getDbm").invoke(strength);
-                if (dbm < 0 && dbm > -150 && dbm > best) best = dbm;
+                if (dbm >= 0 || dbm <= -150) continue;
+                // दो SIM हों तो data वाली SIM को पहले रखें
+                boolean matches = dataSim.equals(cellOperatorCode(cell));
+                if (result.dbm == Logic.NO_SIGNAL || (matches && !bestMatches)
+                        || (matches == bestMatches && dbm > result.dbm)) {
+                    result.dbm = dbm;
+                    bestMatches = matches;
+                    bestType = Logic.generation(kind);
+                }
             }
-            return best;
+            if (bestType != null) {
+                result.type = bestType;
+                if (nrNearby && bestType.startsWith("4G")) result.type += " (पास में 5G भी)";
+            }
         } catch (SecurityException e) {
-            return Logic.NO_SIGNAL;
+            return result;
         } catch (ReflectiveOperationException e) {
-            return Logic.NO_SIGNAL;
+            return result;
+        }
+        return result;
+    }
+
+    private String dataOperatorCode() {
+        TelephonyManager data = telephony;
+        try {
+            // Android 7+ के methods; reflection से ताकि पुराने android.jar पर भी build हो
+            int id = (Integer) SubscriptionManager.class.getMethod("getDefaultDataSubscriptionId").invoke(null);
+            if (id >= 0) {
+                data = (TelephonyManager) TelephonyManager.class
+                        .getMethod("createForSubscriptionId", int.class).invoke(telephony, id);
+            }
+        } catch (ReflectiveOperationException e) {
+            data = telephony;
+        }
+        return String.valueOf(data.getNetworkOperator());
+    }
+
+    private static String cellOperatorCode(CellInfo cell) {
+        try {
+            Object identity = cell.getClass().getMethod("getCellIdentity").invoke(cell);
+            Object mcc = identity.getClass().getMethod("getMccString").invoke(identity);
+            Object mnc = identity.getClass().getMethod("getMncString").invoke(identity);
+            return String.valueOf(mcc) + mnc;
+        } catch (ReflectiveOperationException e) {
+            return ""; // पुराने Android पर यह method नहीं है
         }
     }
 
@@ -163,6 +225,11 @@ final class Net {
     /** Download या upload speed (Mbps)। समय या data की सीमा पर रुकता है। विफल हो तो -1। */
     static double speed(final boolean upload, final long maxBytes, final int millis,
                         final AtomicBoolean cancelled, Progress progress) {
+        return speed(upload, maxBytes, millis, cancelled, progress, null);
+    }
+
+    static double speed(final boolean upload, final long maxBytes, final int millis,
+                        final AtomicBoolean cancelled, Progress progress, AtomicLong used) {
         final AtomicLong total = new AtomicLong();
         final long start = System.nanoTime();
         final long deadline = start + millis * 1000000L;
@@ -214,6 +281,7 @@ final class Net {
                 if (progress != null && total.get() > 0) progress.update(mbps(total.get(), start));
             }
         }
+        if (used != null) used.addAndGet(total.get());
         return total.get() == 0 ? -1 : mbps(total.get(), start);
     }
 

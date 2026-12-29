@@ -15,7 +15,13 @@ public class LogicTest {
         check(Logic.jitter(Arrays.asList(10.0, -1.0, 16.0, 14.0)) == 4, "jitter");
         check(Logic.lossPercent(Arrays.asList(1.0, -1.0, 1.0, 1.0)) == 25, "loss");
         check(Logic.stability(Arrays.asList(-1.0, -1.0)).contains("बिल्कुल"), "all lost");
-        check(Logic.score(50, 40, 30, true, 40) > Logic.score(80, 5, 30, true, 40), "speed outweighs signal");
+        check(Logic.generation("CellInfoLte").startsWith("4G"), "generation");
+        java.util.List<Integer> walk = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) walk.add(-105);
+        for (int i = 0; i < 6; i++) walk.add(-95);
+        check(Logic.trend(walk) == 1, "trend up");
+        java.util.Collections.reverse(walk);
+        check(Logic.trend(walk) == -1, "trend down");
 
         Logic.Checks c = new Logic.Checks();
         check(Logic.diagnose(c).contains("जुड़ा ही नहीं"), "no network");

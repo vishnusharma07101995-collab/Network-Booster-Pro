@@ -8,7 +8,7 @@ Android ऐप जो नेटवर्क की असली हालत ब
 - Internet Speed Test (Download, Upload, Ping, Jitter)
 - Network Stability Test
 - Auto Network Diagnosis
-- Room Signal Mapping / Best Network Finder
+- Live Room Scanner: घूमते हुए network का प्रकार, signal और speed live
 - Network दोबारा जोड़ने के लिए Android settings के shortcut
 
 ## ध्यान दें
