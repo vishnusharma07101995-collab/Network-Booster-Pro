@@ -63,8 +63,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        net.startListening();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
+        net.stopListening();
         // ऐप पीछे जाने पर test और data खर्च बंद
         if (!onHome) showHome();
     }
@@ -423,14 +430,17 @@ public class MainActivity extends Activity {
         signalBox.addView(bar, new LinearLayout.LayoutParams(-1, dp(18)));
         TextView trend = text(signalBox, "", 18, MUTED);
 
+        LinearLayout graphBox = card();
+        text(graphBox, "📶 Signal (dBm) — ऊपर = बेहतर, दायाँ = अभी", 13, MUTED);
+        LineGraph graph = new LineGraph(this, ACCENT, 10);
+        graphBox.addView(graph, new LinearLayout.LayoutParams(-1, dp(130)));
+
         LinearLayout speedBox = card();
         TextView speed = row(speedBox, "अभी की net speed (अनुमान)", "जाँच रहे हैं…");
         TextView ping = row(speedBox, "Ping", "—");
-
-        LinearLayout graphBox = card();
-        text(graphBox, "पिछले 1 मिनट का signal (दायाँ = अभी)", 13, MUTED);
-        SignalGraph graph = new SignalGraph(this);
-        graphBox.addView(graph, new LinearLayout.LayoutParams(-1, dp(90)));
+        text(speedBox, "⚡ Speed (Mbps)", 13, MUTED);
+        LineGraph speedGraph = new LineGraph(this, GOOD, 2);
+        speedBox.addView(speedGraph, new LinearLayout.LayoutParams(-1, dp(110)));
 
         LinearLayout bestBox = card();
         TextView bestSignal = row(bestBox, "सबसे अच्छा signal", "—");
@@ -444,6 +454,9 @@ public class MainActivity extends Activity {
         final double[] best = {Logic.NO_SIGNAL, 0, -1, 0};
         final String[] network = {""};
         final List<Integer> history = new ArrayList<>();
+        final List<Double> speeds = new ArrayList<>();
+        /* ताज़ा नापी गई speed; -1 = अभी नहीं नापी */
+        final double[] latest = {-1};
 
         TextView toggle = button("⏸ रोकें", null);
         toggle.setOnClickListener(v -> {
@@ -453,12 +466,12 @@ public class MainActivity extends Activity {
         });
         button("नए कमरे के लिए reset करें", v -> showRoom());
 
-        // signal: हर आधे सेकंड में, इसमें data खर्च नहीं होता
+        // signal: हर 0.3 सेकंड में, इसमें data खर्च नहीं होता
         main.post(new Runnable() {
             @Override
             public void run() {
                 if (token.get()) return;
-                main.postDelayed(this, 500);
+                main.postDelayed(this, 300);
                 used.setText(String.format(Locale.US, "Speed जाँच में लगा data: %.1f MB (100 MB पर अपने-आप रुकेगा)",
                         bytes.get() / 1e6));
                 if (paused.get()) return;
@@ -470,6 +483,8 @@ public class MainActivity extends Activity {
                     // Wi-Fi और Mobile के आँकड़ों की आपस में तुलना नहीं होती
                     network[0] = kind;
                     history.clear();
+                    speeds.clear();
+                    latest[0] = -1;
                     best[0] = Logic.NO_SIGNAL;
                     best[2] = -1;
                 }
@@ -478,10 +493,15 @@ public class MainActivity extends Activity {
                 label.setText(Logic.quality(now.dbm, s.wifi));
                 bar.setProgress(Logic.percent(now.dbm, s.wifi));
                 history.add(now.dbm);
-                if (history.size() > 120) history.remove(0);
-                graph.show(history, s.wifi);
+                if (history.size() > 200) history.remove(0);
+                List<Double> points = new ArrayList<>();
+                for (int dbm : history) points.add(dbm == Logic.NO_SIGNAL ? Double.NaN : (double) dbm);
+                graph.show(points);
+                speeds.add(latest[0] < 0 ? Double.NaN : latest[0]);
+                if (speeds.size() > 200) speeds.remove(0);
+                speedGraph.show(speeds);
                 int change = Logic.trend(history);
-                trend.setText(change > 0 ? "⬆ पहले से बेहतर जगह" : change < 0 ? "⬇ पहले से कमज़ोर जगह" : "↔ लगभग वैसा ही");
+                trend.setText(change > 0 ? "⬆ पहले से बेहतर जगह" : change < 0 ? "⬇ पहले से कमज़ोर जगह" : "● लगभग वैसा ही");
                 trend.setTextColor(change > 0 ? GOOD : change < 0 ? BAD : MUTED);
                 long time = System.currentTimeMillis();
                 if (now.dbm != Logic.NO_SIGNAL && now.dbm >= best[0]) {
@@ -493,18 +513,43 @@ public class MainActivity extends Activity {
             }
         });
 
-        // speed: छोटे-छोटे download से
+        // ping अलग thread में, ताकि download का इंतज़ार न करे
+        new Thread(() -> {
+            while (!token.get()) {
+                if (!paused.get()) {
+                    double ms = Net.ping();
+                    ui(token, () -> {
+                        if (paused.get()) return;
+                        ping.setText(number(ms, "ms"));
+                        if (ms < 0) {
+                            latest[0] = 0;
+                            speed.setText("इंटरनेट नहीं मिल रहा");
+                        }
+                    });
+                }
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }).start();
+
+        // speed: छोटे-छोटे download, लगातार; चलते download में भी update
         new Thread(() -> {
             while (!token.get()) {
                 if (!paused.get()) {
                     String before = network[0];
-                    double ms = Net.ping();
-                    double mbps = ms < 0 ? 0 : Math.max(0, Net.speed(false, 500_000, 1500, token, null, bytes));
+                    double mbps = Net.speed(false, 300_000, 1000, token, live -> ui(token, () -> {
+                        if (paused.get() || !before.equals(network[0])) return;
+                        latest[0] = live;
+                        speed.setText(number(live, "Mbps"));
+                    }), bytes);
                     ui(token, () -> {
-                        if (paused.get()) return;
-                        ping.setText(number(ms, "ms"));
-                        speed.setText(ms < 0 ? "इंटरनेट नहीं मिल रहा" : number(mbps, "Mbps"));
-                        if (before.equals(network[0]) && mbps > best[2] && mbps > 0) {
+                        if (paused.get() || !before.equals(network[0])) return;
+                        latest[0] = Math.max(0, mbps);
+                        speed.setText(number(latest[0], "Mbps"));
+                        if (mbps > best[2]) {
                             best[2] = mbps;
                             best[3] = System.currentTimeMillis();
                         }
@@ -512,7 +557,7 @@ public class MainActivity extends Activity {
                     });
                 }
                 try {
-                    Thread.sleep(1500);
+                    Thread.sleep(200);
                 } catch (InterruptedException e) {
                     return;
                 }
@@ -525,33 +570,56 @@ public class MainActivity extends Activity {
         return seconds < 2 ? "अभी इसी जगह" : seconds + " सेकंड पहले";
     }
 
-    /** हर sample की एक पट्टी; ऊँची पट्टी = अच्छा signal। */
-    private final class SignalGraph extends View {
-        private final Paint paint = new Paint();
-        private List<Integer> samples = new ArrayList<>();
-        private boolean wifi;
+    /** ऊपर-नीचे चलने वाला graph। पैमाना अपने-आप zoom होता है ताकि छोटा बदलाव भी दिखे। */
+    private final class LineGraph extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int color;
+        private final double minSpan;
+        private List<Double> points = new ArrayList<>();
 
-        SignalGraph(Context context) {
+        LineGraph(Context context, int color, double minSpan) {
             super(context);
+            this.color = color;
+            this.minSpan = minSpan;
         }
 
-        void show(List<Integer> values, boolean isWifi) {
-            samples = values;
-            wifi = isWifi;
+        void show(List<Double> values) {
+            points = new ArrayList<>(values);
             invalidate();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float width = getWidth() / 120f;
-            float start = getWidth() - samples.size() * width;
-            for (int i = 0; i < samples.size(); i++) {
-                int percent = Logic.percent(samples.get(i), wifi);
-                paint.setColor(percent >= 60 ? GOOD : percent >= 35 ? ACCENT : BAD);
-                float x = start + i * width;
-                canvas.drawRect(x, getHeight() - Math.max(2, getHeight() * percent / 100f),
-                        x + width * 0.8f, getHeight(), paint);
+            double[] range = Logic.range(points, minSpan);
+            if (range == null) return;
+            float left = dp(40), top = dp(8), bottom = getHeight() - dp(8);
+            float step = (getWidth() - left - dp(6)) / 199f;
+            paint.setTextSize(dp(11));
+            for (int i = 0; i <= 2; i++) {
+                float y = top + (bottom - top) * i / 2;
+                paint.setStrokeWidth(1);
+                paint.setColor(0x33FFFFFF);
+                canvas.drawLine(left, y, getWidth(), y, paint);
+                paint.setColor(MUTED);
+                canvas.drawText(String.valueOf(Math.round(range[1] - (range[1] - range[0]) * i / 2)), 0, y + dp(4), paint);
             }
+            paint.setColor(color);
+            paint.setStrokeWidth(dp(2));
+            float start = getWidth() - dp(6) - (points.size() - 1) * step;
+            float lastX = -1, lastY = 0;
+            for (int i = 0; i < points.size(); i++) {
+                double value = points.get(i);
+                if (Double.isNaN(value)) {
+                    lastX = -1;
+                    continue;
+                }
+                float x = start + i * step;
+                float y = (float) (bottom - (value - range[0]) / (range[1] - range[0]) * (bottom - top));
+                if (lastX >= 0) canvas.drawLine(lastX, lastY, x, y, paint);
+                lastX = x;
+                lastY = y;
+            }
+            if (lastX >= 0) canvas.drawCircle(lastX, lastY, dp(4), paint);
         }
     }
 

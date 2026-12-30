@@ -17,11 +17,15 @@ public class LogicTest {
         check(Logic.stability(Arrays.asList(-1.0, -1.0)).contains("बिल्कुल"), "all lost");
         check(Logic.generation("CellInfoLte").startsWith("4G"), "generation");
         java.util.List<Integer> walk = new java.util.ArrayList<>();
-        for (int i = 0; i < 10; i++) walk.add(-105);
-        for (int i = 0; i < 6; i++) walk.add(-95);
+        for (int i = 0; i < 17; i++) walk.add(-105);
+        for (int i = 0; i < 10; i++) walk.add(-95);
         check(Logic.trend(walk) == 1, "trend up");
         java.util.Collections.reverse(walk);
         check(Logic.trend(walk) == -1, "trend down");
+
+        double[] r = Logic.range(Arrays.asList(-102.0, Double.NaN, -100.0), 10);
+        check(r[0] == -106 && r[1] == -96, "graph zoom");
+        check(Logic.range(Arrays.asList(0.0, 1.0), 4)[0] == 0, "graph floor");
 
         Logic.Checks c = new Logic.Checks();
         check(Logic.diagnose(c).contains("जुड़ा ही नहीं"), "no network");

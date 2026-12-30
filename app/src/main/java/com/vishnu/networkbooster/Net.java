@@ -10,6 +10,8 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.provider.Settings;
 import android.telephony.CellInfo;
+import android.telephony.PhoneStateListener;
+import android.telephony.SignalStrength;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 
@@ -24,7 +26,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -114,6 +118,45 @@ final class Net {
         return signal(wifi).dbm;
     }
 
+    /** modem से सीधे आया ताज़ा signal: हर technology का dBm */
+    private final Map<String, Integer> live = new LinkedHashMap<>();
+    private PhoneStateListener listener;
+    private TelephonyManager listening;
+
+    /** getAllCellInfo पुराना (cached) मान दे सकता है, इसलिए बदलाव होते ही खबर लेते हैं। Main thread से बुलाएँ। */
+    @SuppressWarnings("deprecation")
+    void startListening() {
+        if (telephony == null || listener != null) return;
+        listening = dataTelephony();
+        listener = new PhoneStateListener() {
+            @Override
+            public void onSignalStrengthsChanged(SignalStrength strength) {
+                live.clear();
+                try {
+                    // Android 10+ का method
+                    List<?> parts = (List<?>) SignalStrength.class.getMethod("getCellSignalStrengths").invoke(strength);
+                    for (Object part : parts) {
+                        int dbm = (Integer) part.getClass().getMethod("getDbm").invoke(part);
+                        if (dbm < 0 && dbm > -150) {
+                            String kind = part.getClass().getSimpleName().replace("CellSignalStrength", "CellInfo");
+                            live.put(Logic.generation(kind), dbm);
+                        }
+                    }
+                } catch (ReflectiveOperationException e) {
+                    live.clear(); // पुराने Android पर cell info से ही पढ़ेंगे
+                }
+            }
+        };
+        listening.listen(listener, PhoneStateListener.LISTEN_SIGNAL_STRENGTHS);
+    }
+
+    @SuppressWarnings("deprecation")
+    void stopListening() {
+        if (listener != null) listening.listen(listener, PhoneStateListener.LISTEN_NONE);
+        listener = null;
+        live.clear();
+    }
+
     /** signal और network का प्रकार (Wi-Fi band या 2G/3G/4G/5G)। */
     Signal signal(boolean wifi) {
         Signal result = new Signal();
@@ -127,9 +170,23 @@ final class Net {
             if (rssi > -127 && rssi < 0) result.dbm = rssi;
             return result;
         }
+        readCells(result);
+        if (!live.isEmpty()) {
+            Map.Entry<String, Integer> first = live.entrySet().iterator().next();
+            if (result.dbm == Logic.NO_SIGNAL) result.type = first.getKey();
+            Integer same = null;
+            for (Map.Entry<String, Integer> e : live.entrySet()) {
+                if (result.type.startsWith(e.getKey())) same = e.getValue();
+            }
+            result.dbm = same != null ? same : first.getValue();
+        }
+        return result;
+    }
+
+    private void readCells(Signal result) {
         try {
             List<CellInfo> cells = telephony.getAllCellInfo();
-            if (cells == null) return result;
+            if (cells == null) return;
             String dataSim = dataOperatorCode();
             boolean bestMatches = false, nrNearby = false;
             String bestType = null;
@@ -158,14 +215,17 @@ final class Net {
                 if (nrNearby && bestType.startsWith("4G")) result.type += " (पास में 5G भी)";
             }
         } catch (SecurityException e) {
-            return result;
+            return;
         } catch (ReflectiveOperationException e) {
-            return result;
+            return;
         }
-        return result;
     }
 
     private String dataOperatorCode() {
+        return String.valueOf(dataTelephony().getNetworkOperator());
+    }
+
+    private TelephonyManager dataTelephony() {
         TelephonyManager data = telephony;
         try {
             // Android 7+ के methods; reflection से ताकि पुराने android.jar पर भी build हो
@@ -177,7 +237,7 @@ final class Net {
         } catch (ReflectiveOperationException e) {
             data = telephony;
         }
-        return String.valueOf(data.getNetworkOperator());
+        return data;
     }
 
     private static String cellOperatorCode(CellInfo cell) {
@@ -274,7 +334,7 @@ final class Net {
         for (Thread t : threads) {
             while (t.isAlive()) {
                 try {
-                    t.join(300);
+                    t.join(200);
                 } catch (InterruptedException e) {
                     cancelled.set(true);
                 }

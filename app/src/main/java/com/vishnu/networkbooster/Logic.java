@@ -75,12 +75,12 @@ final class Logic {
         }
     }
 
-    /** पिछले 3 सेकंड बनाम उससे पहले के 5 सेकंड (हर आधे सेकंड का sample)। 1 बेहतर, -1 कमज़ोर, 0 वैसा ही। */
+    /** पिछले 3 सेकंड बनाम उससे पहले के 5 सेकंड (हर 0.3 सेकंड का sample)। 1 बेहतर, -1 कमज़ोर, 0 वैसा ही। */
     static int trend(List<Integer> history) {
         int size = history.size();
-        if (size < 16) return 0;
-        double recent = mean(history.subList(size - 6, size));
-        double earlier = mean(history.subList(size - 16, size - 6));
+        if (size < 27) return 0;
+        double recent = mean(history.subList(size - 10, size));
+        double earlier = mean(history.subList(size - 27, size - 10));
         if (recent == 0 || earlier == 0) return 0;
         return recent - earlier >= 3 ? 1 : earlier - recent >= 3 ? -1 : 0;
     }
@@ -93,6 +93,21 @@ final class Logic {
             if (v != NO_SIGNAL) { sum += v; n++; }
         }
         return n == 0 ? 0 : sum / n;
+    }
+
+    /** graph का {नीचे, ऊपर}; कम से कम minSpan चौड़ा। कोई मान न हो तो null। */
+    static double[] range(List<Double> values, double minSpan) {
+        double low = Double.MAX_VALUE, high = -Double.MAX_VALUE;
+        for (double v : values) {
+            if (Double.isNaN(v)) continue;
+            low = Math.min(low, v);
+            high = Math.max(high, v);
+        }
+        if (low > high) return null;
+        double span = Math.max(minSpan, (high - low) * 1.2);
+        double bottom = (low + high - span) / 2;
+        if (low >= 0) bottom = Math.max(0, bottom); // speed शून्य से नीचे नहीं
+        return new double[] {bottom, bottom + span};
     }
 
     static final class Checks {
